@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "allowJs": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "ui/*": ["packages/ui/*"],
+      "shared-types/*": ["packages/shared-types/*"],
+      "shared-core/*": ["packages/shared-core/*"],
+      "api-client/*": ["packages/api-client/*"],
+      "design-tokens/*": ["packages/design-tokens/*"]
+    }
+  },
+  "include": [
+    "apps/*",
+    "packages/*"
+  ]
+}

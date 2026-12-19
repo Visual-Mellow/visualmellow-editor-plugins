@@ -1,0 +1,8 @@
+{
+  "extends": "/Users/devanshbaviskar/Documents/GitHub/visualmellow-editor-plugins/tsconfig.base.json",
+  "compilerOptions": {
+    "declaration": true,
+    "outDir": "./dist"
+  },
+  "include": ["src/**/*"]
+}

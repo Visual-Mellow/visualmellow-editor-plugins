@@ -1,0 +1,15 @@
+{
+  "name": "visualmellow-editor-plugins",
+  "version": "1.0.0",
+  "description": "VisualMellow editor plugins monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter design-preview dev",
+    "build": "pnpm --filter design-preview build",
+    "test": "echo \"No test specified\" && exit 1"
+  },
+  "devEngines": {
+    "packageManager": "pnpm@12.30.1"
+  }
+}

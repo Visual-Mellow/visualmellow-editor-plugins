@@ -1,0 +1,19 @@
+# Dependencies
+node_modules
+.pnpm-store/
+
+# Lock files
+pnpm-lock.yaml
+
+# Production builds
+dist
+build
+
+# IDE / Editor temporary files
+.vscode/
+.idea/
+*.ts.swp
+*~
+
+# Environment variables
+.env

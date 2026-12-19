@@ -1,0 +1,16 @@
+{
+  "name": "@visualmellow/shared-core",
+  "version": "1.0.0",
+  "description": "Shared core logic for VisualMellow plugins",
+  "private": true,
+  "scripts": {
+    "build": "tsc build",
+    "prepare": "echo 'shared-core ready'"
+  },
+  "dependencies": {
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}
