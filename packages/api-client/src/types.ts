@@ -14,6 +14,12 @@ export interface ServerStatusResponse {
   max_concurrent_jobs?: number;
 }
 
+export interface ApiClientConfig {
+  baseUrl: string;
+  timeout?: number;
+  withCredentials?: boolean;
+}
+
 export interface GenerationJobCreateRequest {
   prompt: string;
   duration: number;
