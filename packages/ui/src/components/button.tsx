@@ -1,8 +1,9 @@
-import { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 export interface ButtonProps {
   className?: string;
-  variant?: "default" | "secondary" | "destructive" | "outline" | "ghost";
+  style?: CSSProperties;
+  variant?: "default" | "primary" | "secondary" | "destructive" | "outline" | "ghost";
   size?: "default" | "sm" | "lg" | "icon";
   disabled?: boolean;
   onClick?: () => void;
@@ -13,40 +14,53 @@ export interface ButtonProps {
 }
 
 export const Button = ({
-  className,
+  style,
   variant = "default",
   size = "default",
-  disabled,
+  disabled = false,
   onClick,
   children,
   startIcon,
   endIcon,
   type = "button",
 }: ButtonProps) => {
+  const colors = {
+    default: { background: "#176b78", color: "#ffffff", border: "#176b78" },
+    primary: { background: "#176b78", color: "#ffffff", border: "#176b78" },
+    secondary: { background: "#30363d", color: "#ffffff", border: "#30363d" },
+    destructive: { background: "#a83f45", color: "#ffffff", border: "#a83f45" },
+    outline: { background: "transparent", color: "#f5f5f5", border: "#454d56" },
+    ghost: { background: "transparent", color: "#d5dbe1", border: "transparent" },
+  }[variant];
+
+  const dimensions = {
+    sm: { minHeight: 28, padding: "5px 10px", fontSize: 11 },
+    default: { minHeight: 36, padding: "8px 14px", fontSize: 12 },
+    lg: { minHeight: 42, padding: "10px 18px", fontSize: 13 },
+    icon: { width: 36, height: 36, padding: 4, fontSize: 14 },
+  }[size];
+
   return (
     <button
-      className={[
-        "inline-flex items-center justify-center rounded-md border",
-        "transition-colors",
-        "focus-visible:outline-none",
-        "focus-visible:ring-2",
-        "focus-visible:ring-ring",
-        "focus-visible:ring-offset-2",
-        disabled && "opacity-50 cursor-not-allowed",
-        variant === "default"
-          ? "bg-primary text-primary-foreground hover:bg-primary/90"
-          : variant === "secondary"
-            ? "bg-secondary text-secondary-foreground hover:bg-secondary/90"
-            : variant === "destructive"
-              ? "bg-destructive text-destructive hover:bg-destructive/90"
-              : variant === "outline"
-                ? "border-input bg-transparent hover:bg-accent/10"
-                : "bg-transparent",
-        size === "default" ? "h-9 py-2 px-4" : size === "sm" ? "h-7 py-1.5 px-3" : size === "lg" ? "h-10 py-3 px-5" : "h-9 py-2",
-      ].filter(Boolean).join(" ")}
-      onClick={disabled ? undefined : onClick}
-      disabled={disabled}
       type={type}
+      disabled={disabled}
+      onClick={onClick}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 7,
+        border: `1px solid ${colors.border}`,
+        borderRadius: 6,
+        background: colors.background,
+        color: colors.color,
+        fontWeight: 600,
+        cursor: disabled ? "not-allowed" : "pointer",
+        opacity: disabled ? 0.5 : 1,
+        transition: "opacity 120ms ease",
+        ...dimensions,
+        ...style,
+      }}
     >
       {startIcon}
       {children}

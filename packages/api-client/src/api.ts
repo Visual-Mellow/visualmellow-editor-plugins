@@ -1,161 +1,129 @@
-import axios, {
-  AxiosInstance,
-  AxiosError,
-  AxiosRequestConfig,
-} from 'axios';
+import axios, { type AxiosError, type AxiosInstance } from "axios";
 
 import type {
-  HealthCheckResponse,
-  ServerStatusResponse,
+  ApiClientConfig,
   GenerationJobCreateRequest,
   GenerationJobCreateResponse,
-  GenerationJobStatusResponse,
   GenerationJobErrorResponse,
-} from './types';
+  GenerationJobStatusResponse,
+  HealthCheckResponse,
+  ServerStatusResponse,
+} from "./types";
 
-// API client configuration interface
-export interface ApiClientConfig {
-  baseUrl: string;
-  timeout?: number;
-  withCredentials?: boolean;
-}
+const viteEnv = (
+  import.meta as ImportMeta & {
+    env?: Record<string, string | undefined>;
+  }
+).env;
 
-// Default configuration - will be overridden by app settings
 const defaultConfig: ApiClientConfig = {
   baseUrl:
-    import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000',
-  timeout: 30000,
+    viteEnv?.VITE_BACKGROUNDMELLOW_API_URL ||
+    viteEnv?.VITE_API_BASE_URL ||
+    "http://localhost:8001",
+  timeout: 30_000,
   withCredentials: false,
 };
 
-// Create axios instance
-export const apiClient: AxiosInstance = axios.create({
-  baseURL: defaultConfig.baseUrl,
-  timeout: defaultConfig.timeout,
-  withCredentials: defaultConfig.withCredentials,
-  headers: {
-    'Content-Type': 'application/json',
-  },
-});
-
-// Interceptors for error handling and logging
-apiClient.interceptors.response.use(
-  (response) => response,
-  (error: AxiosError) => {
-    // Handle network errors
-    if (!error.response) {
-      return Promise.reject(
-        new Error('Network error - unable to reach server')
-      );
-    }
-
-    // Handle HTTP errors with detailed parsing
-    const status = error.response.status;
-    const data = error.response.data;
-
-    // Parse known error formats
-    let message = 'Request failed with status ' + status;
-
-    if (typeof data === 'object' && data !== null) {
-      const castData = data as Record<string, unknown>;
-      if (
-        'error' in castData &&
-        typeof castData.error === 'string'
-      ) {
-        message = castData.error as string;
-      }
-      if (
-        'detail' in castData &&
-        typeof castData.detail === 'string'
-      ) {
-        message = castData.detail as string;
-      }
-      if (
-        'message' in castData &&
-        typeof castData.message === 'string'
-      ) {
-        message = castData.message as string;
-      }
-      if (
-        'code' in castData &&
-        typeof castData.code === 'string'
-      ) {
-        // code field present
-      }
-    }
-
-    return Promise.reject(new Error(message));
-  }
-);
-
-// API client methods
 export class VisualMellowApiClient {
-  private client: AxiosInstance;
+  private readonly client: AxiosInstance;
 
-  constructor(client: AxiosInstance) {
-    this.client = client;
+  constructor(config: Partial<ApiClientConfig> = {}) {
+    const finalConfig = {
+      ...defaultConfig,
+      ...config,
+    };
+
+    this.client = axios.create({
+      baseURL: finalConfig.baseUrl.replace(/\/+$/, ""),
+      timeout: finalConfig.timeout,
+      withCredentials: finalConfig.withCredentials,
+      headers: {
+        "Content-Type": "application/json",
+      },
+    });
   }
 
-  // Health check
-  public async getHealth(): Promise<HealthCheckResponse> {
-    const response = await this.client.get('/health');
-    return response.data as HealthCheckResponse;
+  async getHealth(): Promise<HealthCheckResponse> {
+    const response =
+      await this.client.get<HealthCheckResponse>("/api/v1/health");
+
+    return response.data;
   }
 
-  // Server status
-  public async getServerStatus(): Promise<ServerStatusResponse> {
-    const response = await this.client.get('/status');
-    return response.data as ServerStatusResponse;
+  async getServerStatus(): Promise<ServerStatusResponse> {
+    const response = await this.client.get<ServerStatusResponse>(
+      "/api/v1/server-status",
+    );
+
+    return response.data;
   }
 
-  // Create generation job
-  public async createGenerationJob(
-    request: GenerationJobCreateRequest
+  async createGenerationJob(
+    request: GenerationJobCreateRequest,
   ): Promise<GenerationJobCreateResponse> {
-    const response = await this.client.post(
-      '/api/v1/generate-audio-jobs',
-      request
+    const response = await this.client.post<GenerationJobCreateResponse>(
+      "/api/v1/generate-audio-jobs",
+      request,
     );
-    return response.data as GenerationJobCreateResponse;
+
+    return response.data;
   }
 
-  // Get generation job status
-  public async getGenerationJobStatus(
-    jobId: string
+  async getGenerationJobStatus(
+    jobId: string,
   ): Promise<GenerationJobStatusResponse> {
-    const response = await this.client.get(
-      `/api/v1/generate-audio-jobs/${jobId}`
+    if (!jobId.trim()) {
+      throw new Error("A valid generation job ID is required.");
+    }
+
+    const response = await this.client.get<GenerationJobStatusResponse>(
+      `/api/v1/generate-audio-jobs/${encodeURIComponent(jobId)}`,
     );
-    return response.data as GenerationJobStatusResponse;
+
+    return response.data;
   }
 
-  // Handle generation job error
-  public parseError(error: unknown): GenerationJobErrorResponse {
-    if (error instanceof Error) {
+  parseError(error: unknown): GenerationJobErrorResponse {
+    if (axios.isAxiosError(error)) {
+      const axiosError = error as AxiosError<{
+        detail?: string;
+        error?: string;
+        message?: string;
+      }>;
+
+      const responseData = axiosError.response?.data;
+
+      const message =
+        responseData?.detail ||
+        responseData?.error ||
+        responseData?.message ||
+        axiosError.message ||
+        "Unable to communicate with the VisualMellow server.";
+
       return {
-        error: error.message,
-        code: 'UNKNOWN_ERROR',
+        error: message,
+        code: axiosError.response
+          ? `HTTP_${axiosError.response.status}`
+          : "NETWORK_ERROR",
+        details: responseData,
       };
     }
 
-    if (typeof error === 'object' && error !== null) {
-      const castError = error as Record<string, unknown>;
+    if (error instanceof Error) {
       return {
-        error:
-          String(
-            castError.error ||
-              castError.message ||
-              'Unknown error'
-          ),
-        code: String(castError.code || 'UNKNOWN'),
+        error: error.message,
+        code: "UNKNOWN_ERROR",
       };
     }
 
     return {
-      error: String(error),
-      code: 'UNKNOWN_ERROR',
+      error: String(error || "An unknown error occurred."),
+      code: "UNKNOWN_ERROR",
     };
   }
 }
 
-export const api = new VisualMellowApiClient(apiClient);
+export const api = new VisualMellowApiClient();
+
+export const apiClient = api;

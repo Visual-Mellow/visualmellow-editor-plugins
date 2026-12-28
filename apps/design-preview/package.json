@@ -1,16 +1,20 @@
 {
   "name": "design-preview",
   "version": "1.0.0",
-  "description": "VisualMellow Design Preview - standalone UI prototype",
+  "description": "VisualMellow Design Preview",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@visualmellow/design-tokens": "workspace:*",
+    "@visualmellow/ui": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "zustand": "^5.0.0",
     "lucide-react": "^0.475.0",
     "wavesurfer.js": "^7.7.0",
     "tailwindcss": "^4.0.0",

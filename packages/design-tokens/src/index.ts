@@ -1,2 +1,6 @@
-export type { DesignTokens, tokens } from "./tokens";
-export { DesignTokens, tokens } from "./tokens";
+export type {
+  ColorToken,
+  DesignTokens,
+} from "./tokens";
+
+export { tokens } from "./tokens";

@@ -1,225 +1,468 @@
-import { create } from 'zustand';
-import type {
-  GenerationJobCreateRequest,
-  GenerationJobCreateResponse,
-  GenerationJobStatusResponse,
-  GenerationJobErrorResponse,
-} from '../packages/api-client/src/types';
-import { api } from '../packages/api-client';
+import { create } from "zustand";
 
-// Storage abstraction - not directly depending on localStorage in shared core
-export interface StorageAdapter {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem: (key: string) => void;
+import type {
+  GeneratedAudioCue,
+  GenerationJobCreateRequest,
+  GenerationJobStatusResponse,
+} from "../../../../packages/api-client/src";
+
+import { api } from "../../../../packages/api-client/src";
+
+export type GenerationUiStatus =
+  | "idle"
+  | "submitting"
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed";
+
+export interface GenerationAudioResult {
+  cues: GeneratedAudioCue[];
+  cueCount: number;
+  totalDurationMs: number;
+  completedAt: string;
 }
 
-// Default localStorage adapter for design-preview
-ex const localStorageAdapter: StorageAdapter = {
-  getItem: (key: string) => {
+export interface StorageAdapter {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+interface PersistedGeneration {
+  jobId: string;
+  submittedAt: string;
+  totalDurationMs: number;
+}
+
+const STORAGE_KEY = "visualmellow:generation-job:v1";
+const POLL_INTERVAL_MS = 3000;
+
+const browserStorage: StorageAdapter = {
+  getItem(key) {
     try {
-      return typeof window !== 'undefined' ? localStorage.getItem(key) : null;
+      return typeof window !== "undefined"
+        ? window.localStorage.getItem(key)
+        : null;
     } catch {
       return null;
     }
   },
-  setItem: (key: string, value: string) => {
+
+  setItem(key, value) {
     try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(key, value);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(key, value);
       }
     } catch {
-      // ignored
+      // Storage can be unavailable in restricted browser contexts.
     }
   },
-  removeItem: (key: string) => {
+
+  removeItem(key) {
     try {
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem(key);
+      if (typeof window !== "undefined") {
+        window.localStorage.removeItem(key);
       }
     } catch {
-      // ignored
+      // Ignore storage cleanup failures.
     }
   },
 };
 
-// Generation job state
+function persistGeneration(value: PersistedGeneration): void {
+  browserStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+}
+
+function readPersistedGeneration(): PersistedGeneration | null {
+  const raw = browserStorage.getItem(STORAGE_KEY);
+
+  if (!raw) return null;
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedGeneration>;
+
+    if (
+      typeof parsed.jobId !== "string" ||
+      !parsed.jobId ||
+      typeof parsed.submittedAt !== "string"
+    ) {
+      return null;
+    }
+
+    return {
+      jobId: parsed.jobId,
+      submittedAt: parsed.submittedAt,
+      totalDurationMs:
+        typeof parsed.totalDurationMs === "number" ? parsed.totalDurationMs : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function mapBackendStatus(
+  status: GenerationJobStatusResponse["status"],
+): GenerationUiStatus {
+  switch (status) {
+    case "pending":
+      return "queued";
+    case "running":
+      return "processing";
+    case "complete":
+      return "completed";
+    case "failed":
+      return "failed";
+    default:
+      return "failed";
+  }
+}
+
+function calculateProgress(response: GenerationJobStatusResponse): number {
+  if (response.status === "complete") return 100;
+  if (response.status === "pending") return 0;
+
+  const progress = response.progress;
+
+  if (!progress || typeof progress !== "object") {
+    return 0;
+  }
+
+  const done = Number(progress.cues_done);
+  const total = Number(progress.cues_total);
+
+  if (Number.isFinite(done) && Number.isFinite(total) && total > 0) {
+    return Math.max(0, Math.min(99, (done / total) * 100));
+  }
+
+  const diffusionPercent = Number(progress.diffusion_overall_pct);
+
+  if (Number.isFinite(diffusionPercent)) {
+    return Math.max(0, Math.min(99, diffusionPercent));
+  }
+
+  return 0;
+}
+
+function isUnknownOrExpiredJob(error: unknown): boolean {
+  const parsed = api.parseError(error);
+
+  return (
+    parsed.code === "HTTP_404" ||
+    /unknown or expired job id/i.test(parsed.error)
+  );
+}
+
 export interface GenerationJobInfo {
   jobId: string;
   submittedAt: string;
-  status: 'idle' | 'submitting' | 'queued' | 'processing' | 'completed' | 'failed';
+  status: GenerationUiStatus;
   progress: number;
-  error?: string;
-  lastPolledAt: string;
-  queuePosition?: number;
-  estimatedWaitingTime?: number;
-  // Transient - not persisted
-  currentRequest}
-
-// Default localStorage adapter  Result when completed
-  audioResult?: {
-    sampleRate: number;
-    duration: number;
-    format: string;
-    base64: string;
-    filename?: string;
-  };
+  error: string | undefined;
+  lastPolledAt: string | undefined;
+  queuePosition: number | undefined;
+  jobsAhead: number | undefined;
+  estimatedWaitingTime: number | undefined;
+  generationBusy: boolean;
+  currentRequest: GenerationJobCreateRequest | null;
+  audioResult: GenerationAudioResult | null;
+  isPolling: boolean;
 }
 
-// Initial state
-ex const initialGenerationState: GenerationJobInfo = {
-  jobId: '',
-  submittedAt: new Date().toISOString(),
-  status: 'idle',
+interface GenerationStore extends GenerationJobInfo {
+  createJob: (request: GenerationJobCreateRequest) => Promise<void>;
+  pollJobStatus: () => Promise<void>;
+  setJobId: (jobId: string, persist?: boolean) => void;
+  cancelGeneration: () => void;
+  reset: () => void;
+  initializeStore: () => Promise<void>;
+}
+
+const initialState: GenerationJobInfo = {
+  jobId: "",
+  submittedAt: "",
+  status: "idle",
   progress: 0,
-  lastPolledAt: new Date().toISOString(),
+  error: undefined,
+  lastPolledAt: undefined,
+  queuePosition: undefined,
+  jobsAhead: undefined,
+  estimatedWaitingTime: undefined,
+  generationBusy: false,
+  currentRequest: null,
+  audioResult: null,
+  isPolling: false,
 };
 
-// Storage key
-ex const STORAGE_KEY = 'vmelli-generation-job';
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
-// Storage adapter - design-preview uses localStorage, host apps can provide their own
-ex const getStorageAdapter = (): StorageAdapter => {
-  // In design-preview, use localStorage
-  // Host apps (Premiere UXPexport interface Generuld provide their own adapter
-  return localStorageAdapter;
-};
+function clearPollTimer(): void {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
 
-// Create the store
-export const useGenerationStore = create<GenerationJobInfo>((set, get) => ({
-  ...initialGenerationState,
+function scheduleNextPoll(): void {
+  clearPollTimer();
 
-  // Set job ID and persist it
-  setJobId: (jobId: string, persist: boolean = true) => {
-    if (persist) {
-      const storage = getStorageAdapter();
-      storage.setItem(STORAGE_KEY, jobId);
+  const state = useGenerationStore.getState();
+
+  if (
+    !state.jobId ||
+    (state.status !== "queued" && state.status !== "processing")
+  ) {
+    return;
+  }
+
+  pollTimer = setTimeout(() => {
+    void useGenerationStore.getState().pollJobStatus();
+  }, POLL_INTERVAL_MS);
+}
+
+function applyStatusResponse(response: GenerationJobStatusResponse): void {
+  const mappedStatus = mapBackendStatus(response.status);
+  const state = useGenerationStore.getState();
+
+  const estimatedWaitingTime =
+    typeof response.estimated_wait_sec === "number"
+      ? response.estimated_wait_sec
+      : undefined;
+
+  const commonUpdate: Partial<GenerationJobInfo> = {
+    status: mappedStatus,
+    progress: calculateProgress(response),
+    lastPolledAt: new Date().toISOString(),
+    queuePosition: response.queue_position,
+    jobsAhead: response.jobs_ahead,
+    estimatedWaitingTime,
+    generationBusy: response.generation_busy,
+    error: response.error || undefined,
+  };
+
+  if (mappedStatus === "completed") {
+    const cues = response.audio_cues ?? [];
+
+    useGenerationStore.setState({
+      ...commonUpdate,
+      status: "completed",
+      progress: 100,
+      audioResult: {
+        cues,
+        cueCount: response.cue_count ?? cues.length,
+        totalDurationMs: state.currentRequest?.total_duration_ms ?? 0,
+        completedAt: new Date().toISOString(),
+      },
+      error: undefined,
+      isPolling: false,
+    });
+
+    clearPollTimer();
+    return;
+  }
+
+  if (mappedStatus === "failed") {
+    useGenerationStore.setState({
+      ...commonUpdate,
+      status: "failed",
+      error: response.error || response.message || "Audio generation failed.",
+      isPolling: false,
+    });
+
+    browserStorage.removeItem(STORAGE_KEY);
+    clearPollTimer();
+    return;
+  }
+
+  useGenerationStore.setState({
+    ...commonUpdate,
+    isPolling: false,
+  });
+
+  scheduleNextPoll();
+}
+
+export const useGenerationStore = create<GenerationStore>((set, get) => ({
+  ...initialState,
+
+  setJobId: (jobId, persist = true) => {
+    set({ jobId });
+
+    if (persist && jobId) {
+      const state = get();
+
+      persistGeneration({
+        jobId,
+        submittedAt: state.submittedAt || new Date().toISOString(),
+        totalDurationMs: state.currentRequest?.total_duration_ms ?? 0,
+      });
     }
-    set({ jobId, status: get().status });
+
+    if (!jobId && persist) {
+      browserStorage.removeItem(STORAGE_KEY);
+    }
   },
 
-  // Create a new generation job
-  createJob: async (request: GenerationJobCreateRequest) => {
-    // Prevent duplicate submissions
-    if (get().status === 'submitting' || get().status === 'queued') {
+  createJob: async (request) => {
+    const current = get();
+
+    if (
+      current.status === "submitting" ||
+      current.status === "queued" ||
+      current.status === "processing"
+    ) {
       return;
     }
 
+    if (!request.cues || request.cues.length === 0) {
+      set({
+        status: "failed",
+        error: "Add at least one audio cue before generating.",
+      });
+      return;
+    }
+
+    if (
+      !Number.isFinite(request.total_duration_ms) ||
+      request.total_duration_ms <= 0
+    ) {
+      set({
+        status: "failed",
+        error: "The total duration must be greater than zero.",
+      });
+      return;
+    }
+
+    clearPollTimer();
+
+    const submittedAt = new Date().toISOString();
+
     set({
-      status: 'submitting',
-      submittedAt: new Date()ex const STOR),
-      progress: 0,
-      error: undefined,
-      lastPolledAt: new Date().toISOString(),
+      ...initialState,
+      status: "submitting",
+      submittedAt,
       currentRequest: request,
     });
 
     try {
       const response = await api.createGenerationJob(request);
-      get().setJobId(response.job_id, true);
-      set({ status: response.status });
 
-      if (response.status === 'completed' && response.audio) {
-        const { base64, ...audioInfo } = response.audio;
-        set({ 
-          status: 'completed' as const,
-          audioResult: {
-            sampleRate: audioInfo.sample_rate,
-            duration: audioInfo.duration,
-            format: audioInfo.format,
-            base64,
-            filename: audioInfo.filename,
-          },
-        });
-      }
-    } catch (error: any) {
-      const parsedError = api.parseError(error);
       set({
-        status: 'failed' as const,
-        error: parsedError.error,
-        currentRequest: undefined,
+        jobId: response.job_id,
+        status: mapBackendStatus(response.status),
+        submittedAt,
+        progress: 0,
+        error: undefined,
+        queuePosition: response.queue_position,
+        jobsAhead: response.jobs_ahead,
+        estimatedWaitingTime: response.estimated_wait_sec,
+        generationBusy: response.generation_busy,
+        currentRequest: request,
       });
-      get().setJobId('', false);
+
+      persistGeneration({
+        jobId: response.job_id,
+        submittedAt,
+        totalDurationMs: request.total_duration_ms,
+      });
+
+      scheduleNextPoll();
+    } catch (error) {
+      const parsed = api.parseError(error);
+
+      set({
+        status: "failed",
+        error: parsed.error,
+        jobId: "",
+        currentRequest: request,
+        isPolling: false,
+      });
+
+      browserStorage.removeItem(STORAGE_KEY);
+      clearPollTimer();
     }
-      submittedAt: new Dat periodically
+  },
+
   pollJobStatus: async () => {
     const state = get();
 
-    // Don't poll if not in a transitional state
-    if (state.status !== 'queued' && state.status !== 'processing') {
+    if (
+      !state.jobId ||
+      state.isPolling ||
+      (state.status !== "queued" && state.status !== "processing")
+    ) {
       return;
     }
 
+    set({ isPolling: true });
+
     try {
       const response = await api.getGenerationJobStatus(state.jobId);
+      applyStatusResponse(response);
+    } catch (error) {
+      const parsed = api.parseError(error);
 
+      if (isUnknownOrExpiredJob(error)) {
+        set({
+          status: "failed",
+          error:
+            "This generation job is no longer available. The backend may have restarted or the job may have expired. Please submit it again.",
+          isPolling: false,
+          jobId: "",
+        });
+
+        browserStorage.removeItem(STORAGE_KEY);
+        clearPollTimer();
+        return;
+      }
+
+      // A temporary network failure should not erase the job.
       set({
-        status: response.status,
-        progress: response.progress,
-        estimatedWaitingTime: response.estimated_waiting_time,
+        error: parsed.error,
+        isPolling: false,
         lastPolledAt: new Date().toISOString(),
       });
 
-      // Handle completed state
-      if (response.status === 'completed' && response.audio) {
-        const { base64, ...audioInfo } = response.audio;
-        set({
-          status: 'completed' as const,
-          audioResult: {
-            sampleRate: audioInfo.sample_rate,
-            duration: audioInfo.duration,
-            format: audioInfo.format,
-            base64,
-            filename: audioInfo.filename,
-          },
-        });
-      }
-
-      // Handle failed state
-      if (response.status === 'failed') {
-        set({
-          error: response.error || 'Generation failed',
-          status: 'failed' as const,
-        });
-        get().setJobId('', false);
-      }
-    } catch (error: any) {
-      // Network error during polling - don't fail the job
-      const parsedError = api.parseError(error);
-      set({
-        error: parsedError.error || 'Failed to check job status',
-        status: get().status, // Keep current status
-      });
+      scheduleNextPoll();
     }
   },
 
-  // Cancel generation monitoring
   cancelGeneration: () => {
-    set({ status: 'idle' as const });
-    // Note: without a cancellation endpoint, the server job may continue
-    // The job ID is preserved for potential recovery
-    const storage = getStorageAdapter();
-    storage.removeItem(STORAGE_KEY);
+    // The backend currently has no cancellation endpoint.
+    // This stops local monitoring; it does not stop GPU work.
+    clearPollTimer();
+    browserStorage.removeItem(STORAGE_KEY);
+
+    set({
+      ...initialState,
+      status: "idle",
+    });
   },
 
-  // Reset to idle state
   reset: () => {
+    clearPollTimer();
+    browserStorage.removeItem(STORAGE_KEY);
+    set({ ...initialState });
+  },
+
+  initializeStore: async () => {
+    const saved = readPersistedGeneration();
+
+    if (!saved) return;
+
     set({
-      ...initialGenerationState,
-      jobId: get().jobId, // Preserve job ID for recovery
+      ...initialState,
+      jobId: saved.jobId,
+      submittedAt: saved.submittedAt,
+      status: "queued",
     });
+
+    // Verify the saved job with the backend immediately.
+    await get().pollJobStatus();
   },
 }));
 
-// Initialize store from persisted state on startup
-ex con        set({
-          error: response. const storage = getStorageAdapter();
-    const savedJobId = storage.getItem(STORAGE_KEY);
-    if (savedJobId) {
-      useGenerationStore.getState().setJobId(savedJobId, false);
-      // Optionally: query backend to check if job is still active
-    }
-  } catch {
-    // ignored
-  }
-};
+// Recover an unfinished job when the preview application starts.
+if (typeof window !== "undefined") {
+  void useGenerationStore.getState().initializeStore();
+}
